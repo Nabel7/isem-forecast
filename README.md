@@ -22,6 +22,21 @@ MAE is the average size of the miss; RMSE is similar but punishes big misses mor
 
 **These are the baselines: the bar any real model has to beat.** Errors are smallest in calm months (August: €20 for `week_average`) and largest when prices move fast (October: €64).
 
+### Against the standard benchmark (LEAR)
+
+`lear.py` is LEAR, the model the field measures itself against (Lago, Marcjasz, De Schutter and Weron, *Applied Energy*, 2021). It's written from the paper, not copied from epftoolbox. On the site's back-tests (`python -m isem_forecast.site --end 2026-11-17`), with p-values from a Diebold-Mariano test (`evaluate.diebold_mariano`):
+
+| Test | Chronos-2 | LEAR | LightGBM | 7-day average |
+|---|---|---|---|---|
+| A year, prices only (6 Dec 2025 to 17 Nov 2026) | **28.5** | 32.3 | 38.0 | 37.5 |
+| With the wind forecast (9 Sep to 17 Nov 2026, 70 days) | **36.3** | 51.0 | 46.6 | 66.3 |
+
+MAE in €/MWh.
+- **Prices only:** Chronos-2 beats LEAR (p < 0.001), and LEAR beats LightGBM and the 7-day average (both p < 0.001).
+- **With wind:** Chronos-2 beats LEAR (p < 0.001), but LightGBM against LEAR could be luck (p = 0.12).
+- **Averaging** the three wind models (€39.5) does worse than Chronos-2 alone (p = 0.008).
+- **LEAR is short of history here:** 56 to 84 days with the wind forecast, where the paper uses up to four years.
+
 ## Running it
 
 Put this project next to `isem-data`, with its data downloaded (`python -m isem_data --start 2025-11-07`):
@@ -98,8 +113,8 @@ From the [data exploration](https://github.com/Nabel7/isem-data/blob/main/notebo
 - [ ] A demand forecast, to use forecast net demand
 - [x] Forecasts as they stood at auction time, not later revisions (wind, notebook 02)
 - [x] A model fitted on Irish data (LightGBM) on the same days, with the same wind forecast (notebook 03)
-- [ ] LEAR, the other standard competitor: a linear model with automatic selection of inputs
-- [ ] Chronos-2 and LightGBM averaged together
+- [x] LEAR, the standard benchmark: a linear model with automatic selection of inputs (`lear.py`)
+- [x] The models averaged together (no better than Chronos-2 alone, so far)
 - [ ] Gas prices, to follow level shifts like 2026's
 
 ## Development

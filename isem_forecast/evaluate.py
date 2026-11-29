@@ -6,6 +6,7 @@ the closest thing to how a forecast would have been used live, and every model
 is judged the same way, so their scores can be compared.
 """
 
+import math
 from datetime import date
 
 import pandas as pd
@@ -72,3 +73,32 @@ def mae_by_month(results: dict[str, pd.DataFrame]) -> pd.DataFrame:
     error = errors(results)
     month = [day.strftime("%Y-%m") for day in delivery_day(error.index)]
     return error.abs().groupby(month).mean()
+
+
+def diebold_mariano(results: dict[str, pd.DataFrame], better: str, worse: str) -> dict:
+    """Is `better` really more accurate than `worse`, or could the gap be luck?
+
+    The Diebold-Mariano test, as electricity price forecasting uses it (epftoolbox's
+    "multivariate" version): for each day, the difference between the two methods' average
+    absolute miss over its half-hours; then how far the average of those differences is from
+    zero, measured in standard errors. Days are treated as independent, which suits forecasts
+    made once a day. Scored on the half-hours every method in `results` forecast.
+
+    Returns the average daily difference (€/MWh, negative if `better` missed less), the test
+    statistic, and the one-sided p-value: the chance of a gap this big if `better` were no
+    more accurate than `worse`. Below 0.05 is the usual bar for "really better".
+    """
+    error = errors(results).abs()
+    daily = error.groupby(delivery_day(error.index)).mean()
+    difference = daily[better] - daily[worse]
+    n = len(difference)
+    statistic = difference.mean() / (difference.std(ddof=1) / n**0.5)
+    p_value = 0.5 * (1 + math.erf(statistic / 2**0.5))  # normal: P(Z <= statistic)
+    return {
+        "better": better,
+        "worse": worse,
+        "days": n,
+        "mean_difference": round(float(difference.mean()), 3),
+        "statistic": round(float(statistic), 3),
+        "p_value": round(float(p_value), 4),
+    }
