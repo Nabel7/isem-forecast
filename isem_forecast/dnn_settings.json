@@ -1,0 +1,24 @@
+{
+  "settings": {
+    "hidden": [
+      278,
+      92
+    ],
+    "activation": "tanh",
+    "dropout": 0.05171616466215066,
+    "batch_norm": false,
+    "learning_rate": 0.0052670352127843064,
+    "l1": 2.581886402832672e-05,
+    "scale_x": "std",
+    "scale_y": "std",
+    "inputs": [
+      "price_1d",
+      "price_3d",
+      "weekday"
+    ]
+  },
+  "held_back_mae": 23.91,
+  "searched_until": "2026-09-08",
+  "trials": 1500,
+  "minutes": 9.9
+}
