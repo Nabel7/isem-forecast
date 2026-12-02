@@ -78,3 +78,26 @@ def test_every_method_is_scored_on_the_same_half_hours():
     }
     # The second half-hour is skipped for both, so "complete" isn't penalised for it.
     assert evaluate.summary(results).loc["complete", "MAE"] == 0
+
+
+def test_diebold_mariano_tells_a_real_gap_from_luck():
+    import numpy as np
+
+    from isem_forecast.evaluate import diebold_mariano
+
+    rng = np.random.default_rng(0)
+    times = pd.date_range("2026-01-01 00:00", periods=48 * 60, freq="30min", tz="UTC")
+    actual = pd.Series(100.0, index=times)
+
+    def run(misses):
+        return pd.DataFrame(
+            {"delivery_day": date(2026, 1, 1), "actual": actual, "forecast": actual + misses}
+        )
+
+    small, large = rng.normal(0, 5, len(times)), rng.normal(0, 10, len(times))
+    same = rng.normal(0, 5, len(times))
+    results = {"good": run(small), "bad": run(large), "twin": run(same)}
+    clear = diebold_mariano(results, "good", "bad")
+    assert clear["mean_difference"] < 0 and clear["p_value"] < 0.001
+    luck = diebold_mariano(results, "good", "twin")
+    assert luck["p_value"] > 0.05

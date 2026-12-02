@@ -5,9 +5,12 @@ python -m isem_forecast.site --out ../dispatch-down-tracker/src/forecasts/data/p
 Two tests, both walk-forward (each day forecast using only what was known before its
 auction), every method scored on the same half-hours:
 
-1. The year: Chronos-2 and LightGBM on prices alone, against the simple baselines.
-2. With wind: both given EirGrid's wind forecast as it stood before each auction, from
-   when isem-data started keeping every version (August 2026).
+1. The year: Chronos-2, LightGBM and LEAR on prices alone, against the simple baselines.
+2. With wind: all three given EirGrid's wind forecast as it stood before each auction, from
+   when isem-data started keeping every version (August 2026), and their average.
+
+LEAR is the field's standard benchmark (lear.py). Diebold-Mariano tests say which gaps
+between methods are bigger than luck.
 
 Files written:
     scores.csv         test, method, mae, rmse, inside_range (the models with a range)
@@ -15,10 +18,10 @@ Files written:
     daily.csv          the wind test: day, method, mae
     halfhours.csv      the wind test, every half-hour: actual, forecasts, ranges, wind forecast
     meta.json          dates, settings, what peeking at a later wind forecast would score,
-                       and two checks on LightGBM's set-up
+                       two checks on LightGBM's set-up, and the Diebold-Mariano tests
 
-Needs the `foundation` and `gbm` extras. Takes about 15 minutes on an M1 Pro, nearly all of
-it refitting LightGBM every day of the year.
+Needs the `foundation` and `gbm` extras. Takes about 30 minutes on an M1 Pro, nearly all of
+it refitting LightGBM and LEAR every day of the year.
 """
 
 import argparse
@@ -38,9 +41,10 @@ from .data import (
     load_wind,
     wind_forecast_before_auction,
 )
-from .evaluate import errors, summary, walk_forward
+from .evaluate import diebold_mariano, errors, summary, walk_forward
 from .foundation import Chronos2, load_model, share_inside
 from .gbm import LightGBM
+from .lear import LEAR
 
 CONTEXT_DAYS = 28  # a month of history: in the first look, more barely helped
 
@@ -50,6 +54,9 @@ LABELS = {
     "chronos2": "Chronos-2, prices only",
     "lightgbm_wind": "LightGBM + wind forecast",
     "lightgbm": "LightGBM, prices only",
+    "lear_wind": "LEAR + wind forecast",
+    "lear": "LEAR, prices only",
+    "average_wind": "Average of the three models + wind",
     "week_average": "Average of the last 7 days",
     "yesterday": "Same time yesterday",
     "last_week": "Same time last week",
@@ -89,6 +96,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Write the data for the site's forecast page.")
     parser.add_argument("--out", type=Path, required=True, help="folder to write into")
     parser.add_argument("--data-dir", type=Path, default=DATA_DIR, help="isem-data's data folder")
+    parser.add_argument(
+        "--end", type=date.fromisoformat, help="last delivery day to test (default: the newest)"
+    )
     args = parser.parse_args()
     data_dir = args.data_dir.expanduser()
     out = args.out.expanduser()
@@ -99,13 +109,16 @@ def main() -> None:
     honest = wind_forecast_before_auction(data_dir)
     model = load_model()
     days = delivery_day(prices.index)
-    end = max(days)
+    end = args.end or max(days)
 
     # 1. The year, prices only. Start a week in, as for the baselines; LightGBM needs a
     # month to learn from, so the first month is left out for every method.
     year_start = min(days) + timedelta(days=7)
     year_ranged = {"chronos2": Chronos2(model, CONTEXT_DAYS), "lightgbm": LightGBM()}
-    year = run_test(prices, {**BASELINES, **year_ranged}, year_start, end)
+    # LEAR on prices alone has a year of history, so it also gets the paper's longest
+    # window the archive allows.
+    lear_year = {"lear": LEAR(windows=(56, 84, 364))}
+    year = run_test(prices, {**BASELINES, **year_ranged, **lear_year}, year_start, end)
 
     # 2. With wind. Its first day is the first with a whole month of honest wind forecasts
     # behind it; days with a gap are skipped by every method alike.
@@ -117,8 +130,15 @@ def main() -> None:
         "lightgbm_wind": LightGBM(known),
         "lightgbm": LightGBM(),
     }
-    methods = {"week_average": BASELINES["week_average"], **wind_ranged}
+    methods = {"week_average": BASELINES["week_average"], **wind_ranged, "lear_wind": LEAR(known)}
     wind_test = run_test(prices, methods, wind_start, end)
+    # The simplest way to combine forecasts: the average of the three models given the wind.
+    models_with_wind = ["chronos2_wind", "lightgbm_wind", "lear_wind"]
+    average = wind_test["chronos2_wind"][["delivery_day", "actual"]].copy()
+    average["forecast"] = pd.concat(
+        [wind_test[m]["forecast"] for m in models_with_wind], axis=1
+    ).mean(axis=1, skipna=False)
+    wind_test["average_wind"] = average
 
     # Two checks on LightGBM's set-up, scored on the same days: train on every day, with
     # the wind missing before August; forecast the price itself, not the change.
@@ -162,6 +182,8 @@ def main() -> None:
         halfhours[name] = band["median"]
         halfhours[f"{name}_low"] = band["low"]
         halfhours[f"{name}_high"] = band["high"]
+    for name in ["lear_wind", "average_wind"]:
+        halfhours[name] = wind_test[name]["forecast"].reindex(common)
     halfhours["wind_forecast_mw"] = honest["forecast_mw"].reindex(common)
     halfhours.rename_axis("timestamp_utc").reset_index().to_csv(
         out / "halfhours.csv", index=False, float_format="%.2f", date_format="%Y-%m-%dT%H:%MZ"
@@ -188,12 +210,31 @@ def main() -> None:
         return round(float(miss.mean()), 3)
 
     check_scores = {name: mae_on_common(r[name]) for name, r in check_results.items()}
+
+    # Which gaps are bigger than luck: each pair as (expected better, expected worse).
+    pairs = {
+        "year": [("chronos2", "lear"), ("lear", "lightgbm"), ("lear", "week_average")],
+        "wind": [
+            ("chronos2_wind", "lear_wind"),
+            ("chronos2_wind", "lightgbm_wind"),
+            ("lightgbm_wind", "lear_wind"),
+            ("chronos2_wind", "average_wind"),
+            ("lear_wind", "week_average"),
+        ],
+    }
+    tests = {"year": year, "wind": wind_test}
+    dm_tests = [
+        {"test": test, **diebold_mariano(tests[test], better, worse)}
+        for test, pair_list in pairs.items()
+        for better, worse in pair_list
+    ]
     meta = {
         "made": f"{pd.Timestamp.now(tz='UTC'):%Y-%m-%dT%H:%MZ}",
         "model": "amazon/chronos-2",
         "context_days": CONTEXT_DAYS,
         "labels": LABELS,
         "lightgbm_checks": check_scores,
+        "diebold_mariano": dm_tests,
         "year": {
             "first_day": str(min(delivery_day(errors(year).index))),
             "last_day": str(end),
@@ -212,6 +253,7 @@ def main() -> None:
     (out / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")
     print(pd.read_csv(out / "scores.csv").round(1).to_string(index=False))
     print(f"peeking at the latest wind forecast: MAE {peek_error:.1f}")
+    print(pd.DataFrame(dm_tests).to_string(index=False))
     print("wrote", out)
 
 

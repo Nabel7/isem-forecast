@@ -22,6 +22,21 @@ MAE is the average size of the miss; RMSE is similar but punishes big misses mor
 
 **These are the baselines: the bar any real model has to beat.** Errors are smallest in calm months (August: €20 for `week_average`) and largest when prices move fast (October: €64).
 
+### Against the standard benchmark (LEAR)
+
+`lear.py` is LEAR, the model the field measures itself against (Lago, Marcjasz, De Schutter and Weron, *Applied Energy*, 2021). It's written from the paper, not copied from epftoolbox. On the site's back-tests (`python -m isem_forecast.site --end 2026-11-17`), with p-values from a Diebold-Mariano test (`evaluate.diebold_mariano`):
+
+| Test | Chronos-2 | LEAR | LightGBM | 7-day average |
+|---|---|---|---|---|
+| A year, prices only (6 Dec 2025 to 17 Nov 2026) | **28.5** | 32.3 | 38.0 | 37.5 |
+| With the wind forecast (9 Sep to 17 Nov 2026, 70 days) | **36.3** | 51.0 | 46.6 | 66.3 |
+
+MAE in €/MWh.
+- **Prices only:** Chronos-2 beats LEAR (p < 0.001), and LEAR beats LightGBM and the 7-day average (both p < 0.001).
+- **With wind:** Chronos-2 beats LEAR (p < 0.001), but LightGBM against LEAR could be luck (p = 0.12).
+- **Averaging** the three wind models (€39.5) does worse than Chronos-2 alone (p = 0.008).
+- **LEAR is short of history here:** 56 to 84 days with the wind forecast, where the paper uses up to four years.
+
 ## Running it
 
 Put this project next to `isem-data`, with its data downloaded (`python -m isem_data --start 2025-11-07`):
@@ -89,6 +104,7 @@ isem_forecast/
 - [01 Chronos-2, a first look](notebooks/01_chronos2_first_look.ipynb): Amazon's pre-trained forecasting model, given only the price history and no training. In the same day-by-day test, delivery days 14 Nov 2025 to 14 Nov 2026, its average miss was €28.7/MWh with 28 days of history (€28.4 with 90 days), against €37.5 for `week_average`. It was ahead in every month. Its 80% range held the actual price about 73% of the time, so it's a little overconfident. Its worst days are sudden price falls on windy days, which prices alone can't foresee. Needs `pip install -e ".[foundation,notebooks]"`.
 - [02 Chronos-2 with the wind forecast](notebooks/02_chronos2_with_wind.ipynb): the same model, also given EirGrid's wind forecast **as it stood before each auction**, built from every saved version of SEMO's per-farm forecasts. Delivery days 9 Sep to 14 Nov 2026 (67 days): average miss €36.5/MWh with wind, against €46.9 on prices alone and €66.3 for `week_average`. Using EirGrid's later, revised forecast would have scored €35.6: peeking flatters it only a little here. Giving it measured wind for the past instead of the forecast made it worse (€40.2).
 - [03 LightGBM against Chronos-2](notebooks/03_lightgbm_vs_chronos2.ipynb): a model fitted on Irish data alone (gradient-boosted trees, refitted every day on every day before), with the same inputs, on the same half-hours. Delivery days 9 Sep to 17 Nov 2026 (70 days): Chronos-2 + wind €36.3/MWh, LightGBM + wind €46.6, Chronos-2 on prices alone €47.3, LightGBM on prices alone €65.6, `week_average` €66.3. Over a year on prices alone: Chronos-2 €28.5, `week_average` €37.5, LightGBM €38.0. LightGBM's settings were fixed before testing, not tuned; its 80% range held only 47% of prices. Needs `pip install -e ".[foundation,gbm,notebooks]"`.
+- [04 LEAR, step by step](notebooks/04_lear_step_by_step.ipynb): the field's standard benchmark built one piece at a time, to see how it works: a day as 48 slots, the inputs (and why the 7-day lag hardly matters on the SEM), median/MAD and asinh scaling, why ordinary least squares overfits with 343 inputs and 56 days, the lasso path and the AIC choice of penalty, what each half-hour's model keeps (3 to 7 inputs, nearly all yesterday's prices and the day's wind), and a check that the steps by hand match `LEAR`. Then the day-by-day test (9 Sep to 17 Nov 2026: Chronos-2 + wind €36.3/MWh, LEAR + wind €51.0, LEAR on prices alone €57.8, `week_average` €66.3), the Diebold-Mariano test by hand, with a Newey-West version, where LEAR misses, and five small changes to try. Takes about 8 minutes. Needs `pip install -e ".[foundation,gbm,notebooks]"`.
 
 ## What's next
 
@@ -98,8 +114,8 @@ From the [data exploration](https://github.com/Nabel7/isem-data/blob/main/notebo
 - [ ] A demand forecast, to use forecast net demand
 - [x] Forecasts as they stood at auction time, not later revisions (wind, notebook 02)
 - [x] A model fitted on Irish data (LightGBM) on the same days, with the same wind forecast (notebook 03)
-- [ ] LEAR, the other standard competitor: a linear model with automatic selection of inputs
-- [ ] Chronos-2 and LightGBM averaged together
+- [x] LEAR, the standard benchmark: a linear model with automatic selection of inputs (`lear.py`)
+- [x] The models averaged together (no better than Chronos-2 alone, so far)
 - [ ] Gas prices, to follow level shifts like 2026's
 
 ## Development
