@@ -24,6 +24,8 @@ gbm = ["lightgbm>=4.5", "scikit-learn>=1.3"]
 # The DNN benchmark (a small neural network) and the search for its settings. PyTorch is
 # also in `foundation`; optuna is small.
 dnn = ["torch>=2.2", "optuna>=4,<5"]
+# NBEATSx and NHITS, from Nixtla's NeuralForecast (Apache-2.0). Brings PyTorch Lightning.
+neural = ["neuralforecast>=3,<4"]
 notebooks = ["jupyter>=1.0", "matplotlib>=3.7"]
 
 [tool.setuptools.packages.find]
