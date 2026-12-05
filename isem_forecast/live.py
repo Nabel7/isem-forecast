@@ -31,9 +31,15 @@ It writes two files to --out, named after the day:
 
     2026-11-22.csv    timestamp_utc, method, low, median, high (one row per half-hour
                       and method; low and high are the 10% and 90% of the range, for the
-                      two models that give one)
+                      three models that give one)
     2026-11-22.json   when it was made, the cut-off, whether it was made in time, which
                       wind forecast and prices went in, and the versions of the models
+
+The models: Chronos-2 and TimesFM 2.5 (pre-trained, both given the wind forecast) and
+LightGBM (fitted on Irish data), with `yesterday` and `week_average` as the bar to beat.
+TimesFM 2.5 was added on 5 Dec 2026, after the wind test (notebook 07): €38.1/MWh there,
+level with Chronos-2's €36.3. It runs in a Python process of its own (see
+`timesfm25_apart`), and if it fails, the others are still saved without it.
 
 Save early, replace later. GitHub starts the overnight runs hours late, at times no one
 can predict, so the first run that can make a forecast saves one, even with the backup
@@ -48,6 +54,7 @@ backup, and 27 Nov got no forecast.)
 
 import argparse
 import json
+import multiprocessing
 import subprocess
 import sys
 from datetime import date, datetime, timedelta, timezone
@@ -70,11 +77,11 @@ LOCAL_TIME = "Europe/Dublin"
 CONTEXT_DAYS = 28  # as in the tests (site.py)
 
 # The methods, in the order they're written. The two baselines are the bar to beat.
-METHODS = ["chronos2_wind", "lightgbm_wind", "yesterday", "week_average"]
+METHODS = ["chronos2_wind", "timesfm25_wind", "lightgbm_wind", "yesterday", "week_average"]
 COLUMNS = ["timestamp_utc", "method", "low", "median", "high"]
 
 
-WIND_METHODS = ["chronos2_wind", "lightgbm_wind"]
+WIND_METHODS = ["chronos2_wind", "timesfm25_wind", "lightgbm_wind"]
 
 # The wind inputs, worst first. A saved forecast is replaced before the cut-off only by one
 # with a better input (see the top of this file).
@@ -134,13 +141,35 @@ def history_before(day: date, data_dir: Path = DATA_DIR) -> tuple[pd.Series, dic
     }
 
 
+def _timesfm25_here(history: pd.Series, targets: pd.DatetimeIndex, wind: pd.Series):
+    """TimesFM 2.5's forecast with wind, as in the wind test: its 10%, 50% and 90%
+    (low, median, high) for each half-hour of `targets`, or None if it declined."""
+    from .pretrained import Pretrained, TimesFM25
+
+    forecaster = Pretrained(TimesFM25(), CONTEXT_DAYS, {"wind": wind})
+    forecaster(history, targets)
+    return forecaster.ranges().reindex(targets) if forecaster.forecasts else None
+
+
+def timesfm25_apart(history: pd.Series, targets: pd.DatetimeIndex, wind: pd.Series):
+    """_timesfm25_here, in a fresh Python process of its own.
+
+    On a Mac, TimesFM and LightGBM can't share a process: each brings its own copy of
+    OpenMP, the library that spreads work over cores, and whichever loads second hangs or
+    crashes Python (tried both ways, 5 Dec 2026). A fresh process ("spawn") loads only
+    TimesFM's. It costs a few seconds."""
+    with multiprocessing.get_context("spawn").Pool(1) as pool:
+        return pool.apply(_timesfm25_here, (history, targets, wind))
+
+
 def make(
-    day: date, data_dir: Path = DATA_DIR, model=None, now=None, make_gbm=None
+    day: date, data_dir: Path = DATA_DIR, model=None, now=None, make_gbm=None, timesfm=None
 ) -> tuple[pd.DataFrame, dict]:
     """The forecast for `day`: a table (COLUMNS) and what went into it.
 
-    `model` is Chronos-2 (loaded if not given) and `make_gbm` builds LightGBM's models
-    (LightGBM's own if not given); tests pass stand-ins for both."""
+    `model` is Chronos-2 (loaded if not given), `make_gbm` builds LightGBM's models
+    (LightGBM's own if not given) and `timesfm` makes TimesFM 2.5's forecast
+    (`timesfm25_apart` if not given); tests pass stand-ins for all three."""
     now = now or pd.Timestamp.now(tz="UTC")
     cutoff = auction_cutoff(day)
     targets = half_hours_of(day)
@@ -172,6 +201,12 @@ def make(
         from .foundation import Chronos2, load_model
         from .gbm import LightGBM
 
+        # TimesFM first, in a process of its own, before this one loads PyTorch and LightGBM.
+        try:
+            timesfm_band = (timesfm or timesfm25_apart)(history, targets, known)
+        except Exception as problem:  # an extra: the rest still stand without it
+            print(f"TimesFM 2.5 gave no forecast ({type(problem).__name__}: {problem})")
+            timesfm_band = None
         chronos = Chronos2(model or load_model(), CONTEXT_DAYS, {"wind": known})
         gbm = LightGBM(known, make_model=make_gbm)
         for name, forecaster in [("chronos2_wind", chronos), ("lightgbm_wind", gbm)]:
@@ -180,6 +215,8 @@ def make(
             if band is None:  # the model declined (a gap in its inputs): say so, don't guess
                 band = empty
             parts.append(band.assign(method=name))
+        band = empty if timesfm_band is None else timesfm_band.reindex(targets)
+        parts.insert(1, band.assign(method="timesfm25_wind"))
     else:  # no wind forecast by now: the wind models give none, the rest still count
         parts += [empty.assign(method=name) for name in WIND_METHODS]
     for name in ["yesterday", "week_average"]:
@@ -209,8 +246,8 @@ def make(
 
 def versions() -> dict:
     """The model packages' versions and this code's commit, so any forecast can be redone."""
-    found = {"model": "amazon/chronos-2"}
-    for package in ["chronos-forecasting", "lightgbm", "torch"]:
+    found = {"model": "amazon/chronos-2", "timesfm_model": "google/timesfm-2.5-200m-pytorch"}
+    for package in ["chronos-forecasting", "timesfm", "jax", "lightgbm", "torch"]:
         try:
             found[package] = metadata.version(package)
         except metadata.PackageNotFoundError:

@@ -1,7 +1,7 @@
 """Tests for the morning forecast, on a small made-up archive.
 
-Chronos-2 and LightGBM are replaced by stand-ins (as in test_foundation.py and
-test_gbm.py), so the tests need neither model installed."""
+Chronos-2, TimesFM 2.5 and LightGBM are replaced by stand-ins (as in test_foundation.py,
+test_pretrained.py and test_gbm.py), so the tests need none of the models installed."""
 
 from datetime import date, timedelta
 
@@ -31,6 +31,18 @@ class FakeTrees:
 class FakeModel:
     def predict_df(self, df, future_df=None, prediction_length=None, quantile_levels=None):
         return pd.DataFrame({"0.1": [90.0] * prediction_length, "0.5": 100.0, "0.9": 110.0})
+
+
+def fake_timesfm(history, targets, wind):
+    """Stands in for TimesFM 2.5 in its own process: always 95 (range 85 to 105)."""
+    assert history.index[-1] < targets[0] and wind.reindex(targets).notna().all()
+    return pd.DataFrame({"low": 85.0, "median": 95.0, "high": 105.0}, index=targets)
+
+
+@pytest.fixture(autouse=True)
+def no_real_timesfm(monkeypatch):
+    """Every test gets the stand-in, unless it passes its own."""
+    monkeypatch.setattr(live, "timesfm25_apart", fake_timesfm)
 
 
 def price(t):  # a made-up price with a daily shape, so the models have something to learn
@@ -148,11 +160,28 @@ def test_the_forecast_has_every_method_for_every_half_hour(tmp_path):
     assert table.groupby("method").size().to_dict() == {m: 48 for m in live.METHODS}
     chronos = table[table["method"] == "chronos2_wind"]
     assert (chronos[["low", "median", "high"]].to_numpy() == [90.0, 100.0, 110.0]).all()
+    timesfm = table[table["method"] == "timesfm25_wind"]
+    assert (timesfm[["low", "median", "high"]].to_numpy() == [85.0, 95.0, 105.0]).all()
+    assert table["method"].unique().tolist() == live.METHODS  # written in this order
     lightgbm = table[table["method"] == "lightgbm_wind"]
     assert lightgbm["median"].notna().all() and (lightgbm["low"] <= lightgbm["high"]).all()
     assert meta["in_time"] is True and meta["cutoff_utc"] == "2026-11-21T09:00Z"
     assert meta["wind_forecast_published_utc"] == "2026-11-21T06:14Z"
     assert meta["methods_without_forecast"] == []
+
+
+def test_if_timesfm_fails_the_others_are_still_saved(tmp_path, capsys):
+    def broken(history, targets, wind):
+        raise ImportError("No module named 'timesfm'")
+
+    made = pd.Timestamp("2026-11-21 07:40", tz="UTC")
+    table, meta = live.make(
+        DAY, archive(tmp_path), model=FakeModel(), make_gbm=FakeTrees, now=made, timesfm=broken
+    )
+    counts = table.groupby("method")["median"].count().to_dict()
+    assert counts == {**{m: 48 for m in live.METHODS}, "timesfm25_wind": 0}
+    assert meta["methods_without_forecast"] == ["timesfm25_wind"]
+    assert "TimesFM 2.5 gave no forecast (ImportError" in capsys.readouterr().out
 
 
 def test_a_forecast_made_after_the_cut_off_says_so(tmp_path):
@@ -177,11 +206,12 @@ def test_without_any_wind_forecast_it_is_made_at_once_without_the_wind_models(tm
     by_method = table.groupby("method")["median"]
     assert by_method.count().to_dict() == {
         "chronos2_wind": 0,
+        "timesfm25_wind": 0,
         "lightgbm_wind": 0,
         "yesterday": 48,
         "week_average": 48,
     }
-    assert meta["methods_without_forecast"] == ["chronos2_wind", "lightgbm_wind"]
+    assert meta["methods_without_forecast"] == ["chronos2_wind", "lightgbm_wind", "timesfm25_wind"]
     assert meta["wind_forecast_published_utc"] is None
     assert meta["in_time"] is (made < "2026-11-21 09:00")
 
@@ -270,7 +300,7 @@ def test_backup_values_first_seen_after_the_cut_off_are_not_used(tmp_path):
     entsoe_wind(data, first_seen="2026-11-21 09:30")  # after the 09:00 cut-off
     _, meta = live.make(DAY, data, now=pd.Timestamp("2026-11-21 10:00", tz="UTC"))
     assert meta["wind_forecast_published_utc"] is None
-    assert meta["methods_without_forecast"] == ["chronos2_wind", "lightgbm_wind"]
+    assert meta["methods_without_forecast"] == ["chronos2_wind", "lightgbm_wind", "timesfm25_wind"]
 
 
 def test_the_backup_is_used_at_once_however_early(tmp_path):
