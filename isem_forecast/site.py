@@ -56,6 +56,7 @@ LABELS = {
     "lightgbm": "LightGBM, prices only",
     "lear_wind": "LEAR + wind forecast",
     "lear": "LEAR, prices only",
+    "timesfm25_wind": "TimesFM 2.5 + wind forecast",  # in the live record from 7 Dec 2026
     "average_wind": "Average of the three models + wind",
     "week_average": "Average of the last 7 days",
     "yesterday": "Same time yesterday",
