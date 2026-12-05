@@ -37,6 +37,20 @@ MAE in €/MWh.
 - **Averaging** the three wind models (€39.5) does worse than Chronos-2 alone (p = 0.008).
 - **LEAR is short of history here:** 56 to 84 days with the wind forecast, where the paper uses up to four years.
 
+### Other pre-trained models (TimesFM, Moirai)
+
+`pretrained.py` runs Google's TimesFM (2.5 and 3.0) and Salesforce's Moirai (2.0 and 1.1) under the same rules as Chronos-2: the last 28 days of prices, the wind forecast as it stood before the auction, no training on Irish data. Notebook 07 has the details.
+
+| Test | Chronos-2 | TimesFM 3.0 | TimesFM 2.5 | Moirai 2.0 | LEAR |
+|---|---|---|---|---|---|
+| A year, prices only (6 Dec 2025 to 17 Nov 2026) | 28.5 | **28.5** | 29.6 | 29.1 | 32.3 |
+| With the wind forecast (9 Sep to 17 Nov 2026, 70 days) | **36.3** | 37.7 | 38.1 | (no wind input) | 51.0 |
+
+MAE in €/MWh.
+- **Pre-training is what wins, not one model:** the three pre-trained models that read the wind forecast are level with each other (p = 0.10 and 0.16), and all far ahead of LEAR.
+- **Averaging** Chronos-2 and TimesFM 2.5, both with wind, scores €35.6, but the gain over Chronos-2 alone could be luck (p = 0.25).
+- **Licences:** TimesFM 2.5's weights are Apache-2.0, like Chronos-2's. TimesFM 3.0's and Moirai's are for non-commercial use only.
+
 ## Running it
 
 Put this project next to `isem-data`, with its data downloaded (`python -m isem_data --start 2025-11-07`):
@@ -107,6 +121,7 @@ isem_forecast/
 - [04 LEAR, step by step](notebooks/04_lear_step_by_step.ipynb): the field's standard benchmark built one piece at a time, to see how it works: a day as 48 slots, the inputs (and why the 7-day lag hardly matters on the SEM), median/MAD and asinh scaling, why ordinary least squares overfits with 343 inputs and 56 days, the lasso path and the AIC choice of penalty, what each half-hour's model keeps (3 to 7 inputs, nearly all yesterday's prices and the day's wind), and a check that the steps by hand match `LEAR`. Then the day-by-day test (9 Sep to 17 Nov 2026: Chronos-2 + wind €36.3/MWh, LEAR + wind €51.0, LEAR on prices alone €57.8, `week_average` €66.3), the Diebold-Mariano test by hand, with a Newey-West version, where LEAR misses, and five small changes to try. Takes about 8 minutes. Needs `pip install -e ".[foundation,gbm,notebooks]"`.
 - [05 The DNN, step by step](notebooks/05_dnn_step_by_step.ipynb): the field's second standard benchmark, a small neural network (`dnn.py`, PyTorch), built one piece at a time: neurons and bends, the network the settings search chose (1,500 tries on days up to 8 Sep 2026 only), training with early stopping on held-back weeks, a forecast worked out by hand with matrix sums, a small search run live, and why several networks are averaged. Delivery days 9 Sep to 17 Nov 2026: Chronos-2 + wind €36.3/MWh, LEAR + wind €51.0, DNN + wind €53.2 (level with LEAR: p = 0.13), DNN on prices alone €66.2, `week_average` €66.3. Averaging the models doesn't beat Chronos-2. The DNN can't follow November's jump in prices well, partly because the bend the search chose (tanh) flattens out above the levels it trained on. Takes about 15 minutes. Needs `pip install -e ".[foundation,gbm,dnn,notebooks]"`.
 - [06 NBEATSx and NHITS, step by step](notebooks/06_nbeatsx_and_nhits.ipynb): two networks built for forecasting, from Nixtla's NeuralForecast (`neural.py`), on default settings, retrained weekly. How they read a 7-day window of half-hours, rescale every window on its own, and build the forecast from blocks; a forecast taken apart into its stacks (trend, daily shape, the rest; NHITS's coarse-to-fine). Delivery days 9 Sep to 17 Nov 2026: NBEATSx + wind €54.4/MWh, NHITS + wind €54.7, level with LEAR (€51.0) and the DNN (€53.2), all far behind Chronos-2 (€36.3). They are the best of the four on calm days and in November's jump, thanks to the per-window rescaling, and worse on ordinary days. Takes about 35 minutes. Needs `pip install -e ".[foundation,gbm,dnn,neural,notebooks]"`.
+- [07 TimesFM and Moirai, step by step](notebooks/07_timesfm_and_moirai.ipynb): the other well-known pre-trained models next to Chronos-2 (`pretrained.py`): what zero-shot means, how they read a series in patches and rescale each window, the flip trick, their ranges, and the three ways they take the wind forecast. TimesFM 2.5's XReg is rebuilt by hand and matches the package exactly. Delivery days 9 Sep to 17 Nov 2026: Chronos-2 + wind €36.3/MWh, TimesFM 3.0 + wind €37.7, TimesFM 2.5 + wind €38.1 (all three level), Moirai 2.0 on prices only €47.0, Moirai 1.1 €51.4 (worse with wind, €55.6), LEAR + wind €51.0. Over a year on prices only, TimesFM 3.0 and Chronos-2 tie at €28.5. Takes about 10 minutes. Needs `pip install -e ".[pretrained,foundation,notebooks]"` and `zsh scripts/install_moirai.sh`.
 
 ## What's next
 
@@ -119,6 +134,8 @@ From the [data exploration](https://github.com/Nabel7/isem-data/blob/main/notebo
 - [x] LEAR, the standard benchmark: a linear model with automatic selection of inputs (`lear.py`)
 - [x] The DNN, the second standard benchmark: a small neural network with searched settings (`dnn.py`, notebook 05)
 - [x] NBEATSx and NHITS, networks built for forecasting (`neural.py`, notebook 06)
+- [x] Other pre-trained models: TimesFM 2.5 and 3.0, Moirai 2.0 and 1.1 (`pretrained.py`, notebook 07)
+- [ ] Price ranges calibrated with quantile regression averaging (QRA): every model's 80% range holds only 70% to 76% of the time
 - [x] The models averaged together (no better than Chronos-2 alone, so far)
 - [ ] Gas prices, to follow level shifts like 2026's
 
