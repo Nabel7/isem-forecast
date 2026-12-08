@@ -26,6 +26,11 @@ What it uses, as it stands on the morning of D-1 (the day before delivery day D)
   listed in the .json), and yesterday and week_average are still saved. Such a day is
   shown but never counts towards the score. (SEMO listed no new version for two days or
   more on 20-23 Nov and again from 23 Nov 2026.)
+  A SEMO version more than STALE_SEMO (24 hours) older than the cut-off is used only if
+  ENTSO-E's isn't there: from 4 Dec 2026 SEMO listed its versions about a day later than
+  usual, and over 19 Nov to 7 Dec ENTSO-E's forecast missed the actual wind by 476 MW on
+  average, against 552 MW for SEMO's from 27 hours before the cut-off and 584 MW from 39
+  hours (342 MW for one from 3 hours before).
 
 It writes two files to --out, named after the day:
 
@@ -85,7 +90,9 @@ WIND_METHODS = ["chronos2_wind", "timesfm25_wind", "lightgbm_wind"]
 
 # The wind inputs, worst first. A saved forecast is replaced before the cut-off only by one
 # with a better input (see the top of this file).
-WIND_INPUTS = ["none", "ENTSO-E", "SEMO"]
+# From worst to best. "SEMO (stale)" is SEMO's from more than STALE_SEMO before the cut-off.
+WIND_INPUTS = ["none", "SEMO (stale)", "ENTSO-E", "SEMO"]
+STALE_SEMO = pd.Timedelta(hours=24)
 
 
 class NotReady(RuntimeError):
@@ -185,10 +192,14 @@ def make(
             f"{wind_for_day['published_utc'].iloc[0]:%Y-%m-%dT%H:%MZ}" if have_wind else None
         ),
     }
-    if not have_wind:
+    stale = have_wind and cutoff - wind_for_day["published_utc"].iloc[0] > STALE_SEMO
+    if not have_wind or stale:
         backup = entsoe_backup(targets, known, min(now, cutoff), data_dir)
         if backup is not None:
-            values, wind_used = backup
+            values, backup_used = backup
+            if stale:  # say which SEMO version it was preferred to
+                backup_used["semo_stale_published_utc"] = wind_used["wind_forecast_published_utc"]
+            wind_used = backup_used
             known = values.combine_first(known.drop(targets, errors="ignore")).sort_index()
             have_wind = True
 
@@ -271,7 +282,12 @@ def wind_input(meta: dict) -> str:
     before `wind_source` was recorded all had SEMO's.)"""
     if meta.get("wind_forecast_published_utc") is None:
         return "none"
-    return "SEMO" if meta.get("wind_source") in (None, "SEMO") else "ENTSO-E"
+    if meta.get("wind_source") not in (None, "SEMO"):
+        return "ENTSO-E"
+    if "cutoff_utc" not in meta:
+        return "SEMO"
+    age = pd.Timestamp(meta["cutoff_utc"]) - pd.Timestamp(meta["wind_forecast_published_utc"])
+    return "SEMO (stale)" if age > STALE_SEMO else "SEMO"
 
 
 def saved_meta(day: date, out: Path) -> dict | None:
@@ -282,7 +298,7 @@ def saved_meta(day: date, out: Path) -> dict | None:
 
 def can_improve(saved: dict, now) -> bool:
     """Could a forecast made `now` still replace `saved`? Only before the cut-off, and
-    only if `saved` lacks SEMO's wind forecast."""
+    only if `saved` lacks a recent SEMO wind forecast."""
     return now < pd.Timestamp(saved["cutoff_utc"]) and wind_input(saved) != WIND_INPUTS[-1]
 
 
@@ -364,7 +380,8 @@ def main() -> None:
     if meta["wind_forecast_published_utc"] is None:
         print("No wind forecast: saved without the wind models, so this day won't count.")
     elif meta["wind_source"] != "SEMO":
-        print(f"SEMO's wind forecast was missing: used the backup, {meta['wind_source']}.")
+        why = "out of date" if meta.get("semo_stale_published_utc") else "missing"
+        print(f"SEMO's wind forecast was {why}: used the backup, {meta['wind_source']}.")
     print(
         "Average forecast, €/MWh: "
         + ", ".join(f"{m} {v:.2f}" if v == v else f"{m} none" for m, v in medians.items())

@@ -3,6 +3,7 @@
 ## 0.1.0 (Unreleased)
 
 ### Added
+- Live forecast: a SEMO wind forecast published more than 24 hours before the cut-off gives way to ENTSO-E's when ENTSO-E's covers the day (`STALE_SEMO`). Such a forecast can be replaced by ENTSO-E or recent SEMO wind before the cut-off, and `semo_stale_published_utc` in the .json names the SEMO version it was preferred to.
 - Walk-forward evaluation of day-ahead price forecasts: each delivery day is forecast using only the prices from before it, and every method is scored on the same half-hours (MAE and RMSE, overall and by month).
 - Three baselines: `yesterday`, `last_week` and `week_average`.
 - `python -m isem_forecast` scores them all on the data collected by isem-data.
