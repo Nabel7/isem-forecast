@@ -338,6 +338,67 @@ def forecast(data, made):
     )
 
 
+def old_semo_version(data_dir, published):
+    """Adds a SEMO version published at `published` that covers DAY (with wind_to=DAY - 2,
+    the newest version in the archive, as SEMO's four-day versions always cover DAY)."""
+    published = pd.Timestamp(published, tz="UTC")
+    start = live.half_hours_of(DAY - timedelta(days=1))[0]  # it covers the day before too
+    quarter_hours = pd.date_range(
+        start, live.half_hours_of(DAY)[-1] + pd.Timedelta("15min"), freq="15min"
+    )
+    pd.DataFrame(
+        {
+            "published_utc": published,
+            "timestamp_utc": quarter_hours,
+            "unit": "WF1",
+            "forecast_mw": 1500.0,
+        }
+    ).to_parquet(data_dir / "wind_unit_forecasts" / "old-version.parquet")
+
+
+def test_a_stale_semo_version_gives_way_to_entsoes(tmp_path):
+    data = archive(tmp_path, wind_to=DAY - timedelta(days=2))
+    old_semo_version(data, "2026-11-19 18:14")  # 38.8 hours before the 09:00 cut-off
+    entsoe_wind(data, first_seen="2026-11-20 19:00")
+    _, meta = forecast(data, "2026-11-21 01:30")
+    assert meta["wind_source"] == "ENTSO-E"
+    assert meta["semo_stale_published_utc"] == "2026-11-19T18:14Z"
+    assert live.wind_input(meta) == "ENTSO-E"
+
+
+def test_a_stale_semo_version_is_used_when_entsoes_is_not_there(tmp_path):
+    data = archive(tmp_path, wind_to=DAY - timedelta(days=2))
+    old_semo_version(data, "2026-11-19 18:14")
+    _, meta = forecast(data, "2026-11-21 01:30")
+    assert meta["wind_source"] == "SEMO" and meta["methods_without_forecast"] == []
+    assert live.wind_input(meta) == "SEMO (stale)"
+    assert live.can_improve(meta, pd.Timestamp("2026-11-21 05:00", tz="UTC"))
+
+
+def test_a_semo_version_under_a_day_old_is_kept_over_entsoes(tmp_path):
+    data = archive(tmp_path, wind_to=DAY - timedelta(days=2))
+    old_semo_version(data, "2026-11-20 12:15")  # 20.75 hours before the cut-off
+    entsoe_wind(data, first_seen="2026-11-20 19:00")
+    _, meta = forecast(data, "2026-11-21 01:30")
+    assert meta["wind_source"] == "SEMO" and live.wind_input(meta) == "SEMO"
+
+
+def test_a_stale_semo_forecast_is_replaced_once_entsoes_arrives(tmp_path):
+    out = tmp_path / "forecasts"
+    early = archive(tmp_path / "early", wind_to=DAY - timedelta(days=2))
+    old_semo_version(early, "2026-11-19 18:14")
+    live.save(*forecast(early, "2026-11-21 01:30"), out)
+    later = archive(tmp_path / "later", wind_to=DAY - timedelta(days=2))
+    old_semo_version(later, "2026-11-19 18:14")
+    entsoe_wind(later, first_seen="2026-11-21 03:00")
+    live.save(*forecast(later, "2026-11-21 05:30"), out)
+    saved = live.saved_meta(DAY, out)
+    assert saved["wind_source"] == "ENTSO-E"
+    assert saved["replaced"] == [
+        {"made_at_utc": "2026-11-21T01:30:00Z", "wind_input": "SEMO (stale)"}
+    ]
+
+
 def test_a_backup_forecast_is_replaced_before_the_cut_off_once_semos_wind_arrives(tmp_path):
     out = tmp_path / "forecasts"
     early = archive(tmp_path / "early", wind_to=DAY - timedelta(days=1))
