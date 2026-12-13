@@ -380,7 +380,11 @@ def main() -> None:
             f"better wind input ({wind_input(meta)})"
         )
         return
-    csv, info = save(table, meta, out)
+    try:
+        csv, info = save(table, meta, out)
+    except FileExistsError:  # the cut-off passed while it ran: the saved forecast stands
+        print(f"{day}: the cut-off passed while this ran; the saved forecast stands")
+        return
     meta = json.loads(info.read_text())  # with in_time as of saving
     if saved is not None:
         print(

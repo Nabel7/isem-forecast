@@ -88,7 +88,8 @@ def test_ranges_keep_every_forecast_and_share_inside_counts_hits():
 
 
 def test_nothing_after_the_day_reaches_the_model():
-    """Prices from the day on and wind after it are changed: the model is asked the same."""
+    """Wind after the day is changed: the model is asked exactly the same. (The day's own
+    prices never reach a forecaster: walk_forward cuts the history before it.)"""
     times = pd.date_range("2026-11-01 23:00", periods=12 * 48, freq="30min", tz="UTC")
     prices = pd.Series(range(len(times)), index=times, dtype=float)
     wind = pd.Series(1000.0 + prices.values, index=times)
