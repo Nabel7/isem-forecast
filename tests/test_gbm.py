@@ -133,3 +133,22 @@ def test_ranges_are_kept_in_order():
     assert (ranges["low"] <= ranges["median"]).all()
     assert (ranges["median"] <= ranges["high"]).all()
     assert ranges[["low", "median", "high"]].iloc[0].tolist() == [3501.0, 3505.0, 3509.0]
+
+
+def test_wind_after_the_day_changes_nothing():
+    prices = days_of_prices(42)
+    wind = pd.Series(np.arange(len(prices), dtype=float), index=prices.index)
+    history, targets = split(prices, 39)  # forecast day 40 of 42
+    later = wind.copy()
+    later[later.index > targets[-1]] += 5000.0
+
+    runs = []
+    for covariate in (wind, later):
+        StandIn.made = []
+        forecast = LightGBM(covariate, make_model=StandIn)(history, targets)
+        day_rows = build_features(history, targets, covariate)  # what it forecasts from
+        runs.append((forecast, StandIn.made[0].features, day_rows))
+
+    pd.testing.assert_series_equal(runs[0][0], runs[1][0])
+    pd.testing.assert_frame_equal(runs[0][1], runs[1][1])  # trained on the same rows
+    pd.testing.assert_frame_equal(runs[0][2], runs[1][2])  # and forecasts from the same

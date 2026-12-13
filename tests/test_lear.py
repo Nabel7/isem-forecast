@@ -107,3 +107,16 @@ def test_wind_helps_when_the_price_follows_it():
     without = LEAR()(history, targets)
     actual = prices[targets]
     assert (with_wind - actual).abs().mean() < 0.5 * (without - actual).abs().mean()
+
+
+def test_wind_after_the_day_changes_nothing():
+    times = half_hours(date(2026, 1, 1), date(2026, 4, 30))
+    rng = np.random.default_rng(2)
+    wind = pd.Series(rng.uniform(500, 4000, len(times)), times)
+    prices = 200 - 0.04 * wind + rng.normal(0, 2, len(times))
+    day = date(2026, 4, 25)
+    targets = prices.index[np.asarray(delivery_day(prices.index)) == day]
+    history = prices[prices.index < targets[0]]
+    later = wind.copy()
+    later[later.index > targets[-1]] += 5000.0
+    pd.testing.assert_series_equal(LEAR(wind)(history, targets), LEAR(later)(history, targets))

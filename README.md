@@ -35,6 +35,7 @@ MAE in €/MWh.
 - **Prices only:** Chronos-2 beats LEAR (p < 0.001), and LEAR beats LightGBM and the 7-day average (both p < 0.001).
 - **With wind:** Chronos-2 beats LEAR (p < 0.001), but LightGBM against LEAR could be luck (p = 0.12).
 - **Averaging** the three wind models (€39.5) does worse than Chronos-2 alone (p = 0.008).
+- **Reading the p-values:** each test is one-sided, asking whether the method that scored better really is better, and there are 13 of them with no correction for running so many. So read them as a guide: a p below 0.001 is solid, one near 0.05 is not. `evaluate.diebold_mariano` also gives a Newey-West p-value, which allows for runs of days that suit one method, and is the more careful of the two.
 - **LEAR is short of history here:** 56 to 84 days with the wind forecast, where the paper uses up to four years.
 
 ### Other pre-trained models (TimesFM, Moirai)
@@ -50,6 +51,7 @@ MAE in €/MWh.
 - **Pre-training is what wins, not one model:** the three pre-trained models that read the wind forecast are level with each other (p = 0.10 and 0.16), and all far ahead of LEAR.
 - **Averaging** Chronos-2 and TimesFM 2.5, both with wind, scores €35.6, but the gain over Chronos-2 alone could be luck (p = 0.25).
 - **Licences:** TimesFM 2.5's weights are Apache-2.0, like Chronos-2's. TimesFM 3.0's and Moirai's are for non-commercial use only.
+- **TimesFM 3.0 may have seen the test days.** It came out on 27 Nov 2026, after every day tested here, and we haven't found when its training data ends. If that data includes 2026's SEM prices, its scores are flattered, so its year-long tie with Chronos-2 is unproven. The other models came out before the tests began.
 
 ## Running it
 
