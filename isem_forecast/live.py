@@ -37,7 +37,7 @@ It writes two files to --out, named after the day:
     2026-11-22.csv    timestamp_utc, method, low, median, high (one row per half-hour
                       and method; low and high are the 10% and 90% of the range, for the
                       three models that give one)
-    2026-11-22.json   when it was made, the cut-off, whether it was made in time, which
+    2026-11-22.json   when it was made and saved, the cut-off, whether it was saved in time, which
                       wind forecast and prices went in, and the versions of the models
 
 The models: Chronos-2 and TimesFM 2.5 (pre-trained, both given the wind forecast) and
@@ -302,21 +302,33 @@ def can_improve(saved: dict, now) -> bool:
     return now < pd.Timestamp(saved["cutoff_utc"]) and wind_input(saved) != WIND_INPUTS[-1]
 
 
-def better(meta: dict, saved: dict) -> bool:
-    """Is `meta`'s wind input better than `saved`'s, and is it still before the cut-off?"""
-    return can_improve(saved, pd.Timestamp(meta["made_at_utc"])) and WIND_INPUTS.index(
-        wind_input(meta)
-    ) > WIND_INPUTS.index(wind_input(saved))
+def better(meta: dict, saved: dict, now=None) -> bool:
+    """Is `meta`'s wind input better than `saved`'s, and is it still before the cut-off at
+    `now` (by default, when `meta` was made)?"""
+    now = pd.Timestamp(meta["made_at_utc"]) if now is None else now
+    return can_improve(saved, now) and WIND_INPUTS.index(wind_input(meta)) > WIND_INPUTS.index(
+        wind_input(saved)
+    )
 
 
-def save(table: pd.DataFrame, meta: dict, out: Path) -> tuple[Path, Path]:
+def save(table: pd.DataFrame, meta: dict, out: Path, now=None) -> tuple[Path, Path]:
     """Write the day's two files. If the day already has a forecast, replaces it only if
-    this one is better (see `better`), listing the one it replaced in `replaced`."""
+    this one is better (see `better`), listing the one it replaced in `replaced`.
+
+    `in_time` and the replace rule go by the time of saving (`now`, the clock by default),
+    not by when the run started: a run can take minutes, and one that starts just before
+    the cut-off and saves after it is late, and replaces nothing."""
+    now = pd.Timestamp.now(tz="UTC") if now is None else now
+    meta = {
+        **meta,
+        "saved_at_utc": f"{now:%Y-%m-%dT%H:%M:%SZ}",
+        "in_time": bool(meta["in_time"] and now <= pd.Timestamp(meta["cutoff_utc"])),
+    }
     out.mkdir(parents=True, exist_ok=True)
     csv, info = out / f"{meta['day']}.csv", out / f"{meta['day']}.json"
     if csv.exists() or info.exists():
         saved = saved_meta(meta["day"], out)
-        if saved is None or not better(meta, saved):
+        if saved is None or not better(meta, saved, now):
             raise FileExistsError(
                 f"{meta['day']} already has a forecast in {out}; it is replaced only before "
                 "the cut-off, by one with a better wind input"
@@ -368,7 +380,12 @@ def main() -> None:
             f"better wind input ({wind_input(meta)})"
         )
         return
-    csv, _ = save(table, meta, out)
+    try:
+        csv, info = save(table, meta, out)
+    except FileExistsError:  # the cut-off passed while it ran: the saved forecast stands
+        print(f"{day}: the cut-off passed while this ran; the saved forecast stands")
+        return
+    meta = json.loads(info.read_text())  # with in_time as of saving
     if saved is not None:
         print(
             f"{day}: replaced the forecast made {saved['made_at_utc']} "

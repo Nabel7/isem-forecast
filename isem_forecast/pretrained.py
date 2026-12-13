@@ -16,7 +16,9 @@ are for the trained weights):
   the context, with TimesFM forecasting what the regression leaves over. Apache-2.0.
 - **TimesFM 3.0** (google/timesfm-3.0-pytorch, released 27 Nov 2026): reads several series
   at once ("variate attention"), so it takes covariates directly, as Chronos-2 does.
-  **TimesFM Non-Commercial License v1.0.**
+  **TimesFM Non-Commercial License v1.0.** It came out after every test day here, and we
+  haven't found when its training data ends, so it may have seen the test period: its
+  scores are unproven until that's known.
 - **Moirai 2.0** (Salesforce/moirai-2.0-R-small; Liu et al., 2025): a small decoder-only
   model. It forecasts one series on its own: this version doesn't take covariates yet.
   **CC-BY-NC-4.0.**

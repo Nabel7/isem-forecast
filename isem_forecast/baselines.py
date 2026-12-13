@@ -5,7 +5,7 @@ Every forecaster works the same way. It is given:
 - targets: the half-hours to forecast (the times of tomorrow's 48 half-hours)
 and returns one forecast price for each target half-hour.
 
-The day-ahead auction for delivery day D closes at 11:00 UTC on day D-1. The
+The day-ahead auction for delivery day D closes at 11:00 Irish time on day D-1. The
 prices for day D-1 are already known by then (they came out of the previous
 day's auction), so a forecast for day D may use every price up to the end of D-1.
 """

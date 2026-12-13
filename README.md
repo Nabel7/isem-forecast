@@ -35,6 +35,7 @@ MAE in €/MWh.
 - **Prices only:** Chronos-2 beats LEAR (p < 0.001), and LEAR beats LightGBM and the 7-day average (both p < 0.001).
 - **With wind:** Chronos-2 beats LEAR (p < 0.001), but LightGBM against LEAR could be luck (p = 0.12).
 - **Averaging** the three wind models (€39.5) does worse than Chronos-2 alone (p = 0.008).
+- **Reading the p-values:** each test is one-sided, asking whether the method that scored better really is better, and there are several (8 on the site alone) with no correction for running so many. So read them as a guide: a p below 0.001 is solid, one near 0.05 is not. `evaluate.diebold_mariano` also gives a Newey-West p-value, which allows for runs of days that suit one method, and is the more careful of the two.
 - **LEAR is short of history here:** 56 to 84 days with the wind forecast, where the paper uses up to four years.
 
 ### Other pre-trained models (TimesFM, Moirai)
@@ -43,13 +44,14 @@ MAE in €/MWh.
 
 | Test | Chronos-2 | TimesFM 3.0 | TimesFM 2.5 | Moirai 2.0 | LEAR |
 |---|---|---|---|---|---|
-| A year, prices only (6 Dec 2025 to 17 Nov 2026) | 28.5 | **28.5** | 29.6 | 29.1 | 32.3 |
-| With the wind forecast (9 Sep to 17 Nov 2026, 70 days) | **36.3** | 37.7 | 38.1 | (no wind input) | 51.0 |
+| A year, prices only (6 Dec 2025 to 17 Nov 2026) | **28.5** | 28.5* | 29.6 | 29.1 | 32.3 |
+| With the wind forecast (9 Sep to 17 Nov 2026, 70 days) | **36.3** | 37.7* | 38.1 | (no wind input) | 51.0 |
 
-MAE in €/MWh.
+MAE in €/MWh. *TimesFM 3.0 may have seen these days in training (see below).
 - **Pre-training is what wins, not one model:** the three pre-trained models that read the wind forecast are level with each other (p = 0.10 and 0.16), and all far ahead of LEAR.
 - **Averaging** Chronos-2 and TimesFM 2.5, both with wind, scores €35.6, but the gain over Chronos-2 alone could be luck (p = 0.25).
 - **Licences:** TimesFM 2.5's weights are Apache-2.0, like Chronos-2's. TimesFM 3.0's and Moirai's are for non-commercial use only.
+- **TimesFM 3.0 may have seen the test days.** It came out on 27 Nov 2026, after every day tested here, and we haven't found when its training data ends. If that data includes 2026's SEM prices, its scores are flattered, so its year-long tie with Chronos-2 is unproven. The other models came out before the tests began.
 
 ## Running it
 
@@ -78,7 +80,7 @@ python -m isem_forecast.live --out forecasts/     # tomorrow's prices, from the 
 
 Everything above looks back. `live.py` makes the forecast for real: run each morning before the 09:00 UTC cut-off, it writes `<day>.csv` (every half-hour: Chronos-2 + wind, TimesFM 2.5 + wind and LightGBM + wind with their 80% ranges, and `yesterday` and `week_average` as the bar to beat) and `<day>.json` (when it was made, whether that was before the cut-off, and exactly which prices and wind forecast went in). It takes about 15 seconds. Needs `pip install -e ".[foundation,gbm,pretrained]"`.
 
-TimesFM 2.5 (Apache-2.0) joined on 5 Dec 2026, after notebook 07's wind test put it level with Chronos-2 (€38.1/MWh against €36.3, p = 0.16); TimesFM 3.0 scored a little better there but its weights are for non-commercial use only. TimesFM runs in a Python process of its own, because on a Mac it can't share one with LightGBM, and if it fails the other methods are still saved without it (listed in the `.json` as without a forecast).
+TimesFM 2.5 (Apache-2.0) joined on 5 Dec 2026, after notebook 07's wind test put it level with Chronos-2 (€38.1/MWh against €36.3, p = 0.16); TimesFM 3.0 scored a little better there, but its weights are for non-commercial use only and it may have seen the test days in training. TimesFM runs in a Python process of its own, because on a Mac it can't share one with LightGBM, and if it fails the other methods are still saved without it (listed in the `.json` as without a forecast).
 
 If SEMO's wind forecast for the day isn't in the archive, it uses ENTSO-E's instead (values first seen by then, scaled to SEMO's level), and if neither is there it saves the forecast without wind: the three wind models are left empty and listed in the `.json`, and `yesterday` and `week_average` are still saved. A day without wind is shown but never counts towards the score.
 

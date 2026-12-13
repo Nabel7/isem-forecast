@@ -119,3 +119,24 @@ def test_a_gap_in_the_wind_skips_the_day():
     forecast = Pretrained(adapter(TimesFM3, fake), 3, {"wind": wind})(history, targets)
 
     assert forecast.isna().all() and not fake.calls
+
+
+@pytest.mark.parametrize("kind, fake", [(TimesFM25, FakeTimesFM25), (TimesFM3, FakeTimesFM3)])
+def test_wind_after_the_day_never_reaches_the_model(kind, fake):
+    times = pd.date_range("2026-11-01 23:00", periods=12 * 48, freq="30min", tz="UTC")
+    prices = pd.Series(np.arange(len(times), dtype=float), index=times)
+    wind = pd.Series(np.arange(len(times), dtype=float) * 10, index=times)
+    history, targets = split(prices, 9)  # forecast day 10 of 12
+    later = wind.copy()
+    later[later.index > targets[-1]] += 5000.0
+
+    calls = []
+    for covariate in (wind, later):
+        model = fake()
+        Pretrained(adapter(kind, model), 3, {"wind": covariate})(history, targets)
+        calls.append(model.calls[0])
+
+    for first, again in zip(calls[0], calls[1], strict=True):
+        if isinstance(first, dict):
+            first, again = first["wind"], again["wind"]
+        assert np.array_equal(np.asarray(first, dtype=object), np.asarray(again, dtype=object))

@@ -85,3 +85,23 @@ def test_ranges_keep_every_forecast_and_share_inside_counts_hits():
     actual = pd.Series(2.0, index=ranges.index)
     actual.iloc[:24] = 10.0  # a quarter of the half-hours land outside the range
     assert share_inside(ranges, actual) == pytest.approx(0.75)
+
+
+def test_nothing_after_the_day_reaches_the_model():
+    """Wind after the day is changed: the model is asked exactly the same. (The day's own
+    prices never reach a forecaster: walk_forward cuts the history before it.)"""
+    times = pd.date_range("2026-11-01 23:00", periods=12 * 48, freq="30min", tz="UTC")
+    prices = pd.Series(range(len(times)), index=times, dtype=float)
+    wind = pd.Series(1000.0 + prices.values, index=times)
+    history, targets = split(prices, 9)  # forecast day 10 of 12
+    later = wind.copy()
+    later[later.index > targets[-1]] += 5000.0
+
+    calls = []
+    for covariate in (wind, later):
+        model = FakeModel()
+        Chronos2(model, context_days=3, covariates={"wind": covariate})(history, targets)
+        calls.append(model.calls[0])
+
+    pd.testing.assert_frame_equal(calls[0][0], calls[1][0])  # the past
+    pd.testing.assert_frame_equal(calls[0][1], calls[1][1])  # the day
