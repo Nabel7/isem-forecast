@@ -140,9 +140,11 @@ def test_semos_half_hours_are_used_when_semo_has_yesterday(tmp_path):
     assert history.index[-1] < live.half_hours_of(DAY)[0]  # SEMO's own day D is left out
 
 
-def test_not_ready_without_entso_e_for_yesterday(tmp_path):
-    with pytest.raises(live.NotReady, match="ENTSO-E"):
-        live.history_before(DAY, archive(tmp_path, entsoe_to=DAY - timedelta(days=2)))
+def test_without_entso_e_for_yesterday_the_history_ends_the_day_before(tmp_path):
+    history, used = live.history_before(DAY, archive(tmp_path, entsoe_to=DAY - timedelta(days=2)))
+    assert history.index[-1] == live.half_hours_of(DAY - timedelta(days=2))[-1]
+    assert used["newest_price_day"] == str(DAY - timedelta(days=2))
+    assert "ENTSO-E had no prices for 2026-11-21" in used["newest_price_source"]
 
 
 def test_not_ready_without_semo_for_the_day_before_yesterday(tmp_path):
@@ -230,7 +232,7 @@ def test_a_forecast_without_wind_saves_with_empty_wind_columns(tmp_path):
     assert '"wind_forecast_published_utc": null' in info.read_text()
 
 
-def test_a_forecast_with_semos_wind_is_never_replaced(tmp_path):
+def test_a_forecast_with_semos_wind_and_yesterdays_prices_is_never_replaced(tmp_path):
     table, meta = live.make(
         DAY,
         archive(tmp_path),
@@ -243,7 +245,7 @@ def test_a_forecast_with_semos_wind_is_never_replaced(tmp_path):
     assert not live.can_improve(
         live.saved_meta(DAY, out), pd.Timestamp("2026-11-21 04:00", tz="UTC")
     )
-    with pytest.raises(FileExistsError, match="better wind input"):
+    with pytest.raises(FileExistsError, match="better inputs"):
         save(table, {**meta, "made_at_utc": "2026-11-21T04:00:00Z"}, out)
     assert sorted(p.name for p in out.iterdir()) == ["2026-11-22.csv", "2026-11-22.json"]
 
@@ -402,7 +404,7 @@ def test_a_stale_semo_forecast_is_replaced_once_entsoes_arrives(tmp_path):
     saved = live.saved_meta(DAY, out)
     assert saved["wind_source"] == "ENTSO-E"
     assert saved["replaced"] == [
-        {"made_at_utc": "2026-11-21T01:30:00Z", "wind_input": "SEMO (stale)"}
+        {"made_at_utc": "2026-11-21T01:30:00Z", "wind_input": "SEMO (stale)", "price_input": "D-1"}
     ]
 
 
@@ -417,7 +419,9 @@ def test_a_backup_forecast_is_replaced_before_the_cut_off_once_semos_wind_arrive
     _, info = save(*forecast(later, "2026-11-21 06:30"), out)
     saved = live.saved_meta(DAY, out)
     assert saved["wind_source"] == "SEMO" and saved["in_time"] is True
-    assert saved["replaced"] == [{"made_at_utc": "2026-11-21T02:20:00Z", "wind_input": "ENTSO-E"}]
+    assert saved["replaced"] == [
+        {"made_at_utc": "2026-11-21T02:20:00Z", "wind_input": "ENTSO-E", "price_input": "D-1"}
+    ]
     assert not live.can_improve(saved, pd.Timestamp("2026-11-21 07:00", tz="UTC"))
 
 
@@ -501,3 +505,62 @@ def test_the_backups_scale_uses_only_days_before_the_day(tmp_path):
     again, info_again = live.entsoe_backup(targets, changed, seen_by, data)
     pd.testing.assert_series_equal(first, again)
     assert info == info_again
+
+
+# --- without ENTSO-E's prices for the day before ---
+
+
+def test_without_yesterdays_prices_each_method_forecasts_yesterday_first(tmp_path):
+    calls = []
+
+    def counting_timesfm(history, targets, wind):
+        calls.append(targets[0])
+        return fake_timesfm(history, targets, wind)
+
+    data = archive(tmp_path, entsoe_to=DAY - timedelta(days=2))
+    table, meta = live.make(
+        DAY,
+        data,
+        model=FakeModel(),
+        make_gbm=FakeTrees,
+        now=pd.Timestamp("2026-11-21 02:00", tz="UTC"),
+        timesfm=counting_timesfm,
+    )
+    assert calls == [live.half_hours_of(DAY - timedelta(days=1))[0], live.half_hours_of(DAY)[0]]
+    assert table.groupby("method")["median"].count().to_dict() == {m: 48 for m in live.METHODS}
+    assert meta["methods_without_forecast"] == [] and meta["in_time"] is True
+    assert meta["newest_price_day"] == str(DAY - timedelta(days=2))
+    assert live.price_input(meta) == "D-2"
+    # `yesterday` forecasts D-1 as D-2, then D as that: D-2's prices.
+    yesterday = table[table["method"] == "yesterday"].set_index("timestamp_utc")["median"]
+    two_days_back = [price(t - pd.Timedelta(days=2)) for t in yesterday.index]
+    assert yesterday.tolist() == two_days_back
+
+
+def test_a_two_day_forecast_is_replaced_once_yesterdays_prices_arrive(tmp_path):
+    out = tmp_path / "forecasts"
+    early = archive(tmp_path / "a", entsoe_to=DAY - timedelta(days=2))
+    save(*forecast(early, "2026-11-21 01:30"), out)
+    assert live.can_improve(live.saved_meta(DAY, out), pd.Timestamp("2026-11-21 05:00", tz="UTC"))
+    save(*forecast(archive(tmp_path / "b"), "2026-11-21 05:00"), out)
+    saved = live.saved_meta(DAY, out)
+    assert live.price_input(saved) == "D-1"
+    assert saved["replaced"] == [
+        {"made_at_utc": "2026-11-21T01:30:00Z", "wind_input": "SEMO", "price_input": "D-2"}
+    ]
+    assert not live.can_improve(saved, pd.Timestamp("2026-11-21 06:00", tz="UTC"))
+
+
+def test_better_wind_does_not_replace_a_forecast_that_had_yesterdays_prices(tmp_path):
+    out = tmp_path / "forecasts"
+    backup = archive(tmp_path / "a", wind_to=DAY - timedelta(days=1))
+    entsoe_wind(backup, first_seen="2026-11-20 19:00")
+    save(*forecast(backup, "2026-11-21 02:00"), out)  # ENTSO-E's wind, D-1's prices
+    later = archive(tmp_path / "b", entsoe_to=DAY - timedelta(days=2))  # SEMO's wind, D-2
+    with pytest.raises(FileExistsError):
+        save(*forecast(later, "2026-11-21 05:00"), out)
+    assert live.price_input(live.saved_meta(DAY, out)) == "D-1"
+
+
+def test_forecasts_saved_before_this_had_yesterdays_prices():
+    assert live.price_input({"day": "2026-11-22"}) == "D-1"

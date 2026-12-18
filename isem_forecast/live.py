@@ -14,6 +14,12 @@ What it uses, as it stands on the morning of D-1 (the day before delivery day D)
   hour goes in as two equal half-hours. (In the wind test that costs Chronos-2 and LightGBM
   almost nothing: see the README.) If SEMO already has D-1, as when forecasting a past
   day, SEMO's are used.
+  If ENTSO-E hasn't got D-1 either (it published no SEM prices after 16 Dec 2026, and
+  18 and 19 Dec got no forecast), it is made at once from prices up to D-2: each method
+  first forecasts D-1, takes that as D-1's prices, then forecasts D (`two_steps`). It
+  counts like any other day, since it was made before the auction with less to go on,
+  and `newest_price_day` in the .json says D-2. A later run before the cut-off that has
+  D-1's prices replaces it (see "Save early, replace later" below).
 - Wind: EirGrid's forecast for D in the newest version that is in the archive and was
   published by 09:00 UTC on D-1 (data.auction_cutoff, as in the tests). SEMO's report site
   only lists each version about a day late, so live this is usually the version from the
@@ -48,9 +54,10 @@ level with Chronos-2's €36.3. It runs in a Python process of its own (see
 
 Save early, replace later. GitHub starts the overnight runs hours late, at times no one
 can predict, so the first run that can make a forecast saves one, even with the backup
-wind or none. A later run before the cut-off replaces it only if it has a better wind
-input (WIND_INPUTS: none, then ENTSO-E's, then SEMO's), and the .json lists what it
-replaced (`replaced`). Which forecast stands is decided by the input alone, never by the
+wind or none, or prices only to D-2. A later run before the cut-off replaces it only if
+its inputs are better: one of them better and neither worse (WIND_INPUTS: none, then
+ENTSO-E's, then SEMO's; PRICE_INPUTS: to D-2, then to D-1). The .json lists what it
+replaced (`replaced`). Which forecast stands is decided by the inputs alone, never by the
 prices forecast, and nothing is replaced after the cut-off: the record is only worth
 something if nothing in it can be redone after the fact. (On 26 Nov 2026 the runs came
 at 02:23, 03:43, 05:21 and 09:47 UTC, none in the hours when the old rule allowed the
@@ -93,6 +100,8 @@ WIND_METHODS = ["chronos2_wind", "timesfm25_wind", "lightgbm_wind"]
 # From worst to best. "SEMO (stale)" is SEMO's from more than STALE_SEMO before the cut-off.
 WIND_INPUTS = ["none", "SEMO (stale)", "ENTSO-E", "SEMO"]
 STALE_SEMO = pd.Timedelta(hours=24)
+# The newest prices a forecast had, worse first: to D-2 means D-1 was forecast first.
+PRICE_INPUTS = ["D-2", "D-1"]
 
 
 class NotReady(RuntimeError):
@@ -121,7 +130,7 @@ def load_entsoe_hours(data_dir: Path = DATA_DIR) -> pd.Series:
 
 def history_before(day: date, data_dir: Path = DATA_DIR) -> tuple[pd.Series, dict]:
     """Every half-hourly price known on the morning before `day`'s auction, and where the
-    newest day came from."""
+    newest day came from. If neither SEMO nor ENTSO-E has D-1 yet, that is D-2."""
     prices = load_prices(data_dir)
     yesterday, before = (
         half_hours_of(day - timedelta(days=1)),
@@ -134,9 +143,14 @@ def history_before(day: date, data_dir: Path = DATA_DIR) -> tuple[pd.Series, dic
     else:
         hours = load_entsoe_hours(data_dir).reindex(yesterday.floor("h"))
         if hours.isna().any():
-            raise NotReady(
-                f"ENTSO-E's prices for {day - timedelta(days=1)} aren't in the archive yet"
-            )
+            history = prices[prices.index < yesterday[0]].rename("price")
+            return history, {
+                "newest_price_day": str(day - timedelta(days=2)),
+                "newest_price_source": (
+                    f"SEMO (half-hourly); ENTSO-E had no prices for {day - timedelta(days=1)}, "
+                    "so each method forecast that day first"
+                ),
+            }
         prices = pd.concat(
             [prices[prices.index < yesterday[0]], pd.Series(hours.values, yesterday)]
         )
@@ -146,6 +160,19 @@ def history_before(day: date, data_dir: Path = DATA_DIR) -> tuple[pd.Series, dic
         "newest_price_day": str(day - timedelta(days=1)),
         "newest_price_source": source,
     }
+
+
+def two_steps(step, history: pd.Series, gap: pd.DatetimeIndex, targets: pd.DatetimeIndex):
+    """`step(history, targets)`, a method's range (low, median, high) for `targets` or
+    None. If `gap` (D-1's half-hours, missing from `history`) isn't empty, the method first
+    forecasts the gap, takes its median as the gap's prices, then forecasts `targets`. A
+    method that can't forecast the gap gives None."""
+    if len(gap):
+        first = step(history, gap)
+        if first is None or first["median"].isna().any():
+            return None
+        history = pd.concat([history, first["median"].rename(history.name)])
+    return step(history, targets)
 
 
 def _timesfm25_here(history: pd.Series, targets: pd.DatetimeIndex, wind: pd.Series):
@@ -203,6 +230,15 @@ def make(
             known = values.combine_first(known.drop(targets, errors="ignore")).sort_index()
             have_wind = True
 
+    # Without D-1's prices, D-1 is forecast first, and the wind models need its wind too.
+    gap = pd.DatetimeIndex([])
+    if prices_used["newest_price_day"] == str(day - timedelta(days=2)):
+        gap = half_hours_of(day - timedelta(days=1))
+        if have_wind and known.reindex(gap).isna().any():
+            backup = entsoe_backup(gap, known, min(now, cutoff), data_dir)
+            if backup is not None:
+                known = known.combine_first(backup[0]).sort_index()
+
     empty = pd.DataFrame(
         {"low": float("nan"), "median": float("nan"), "high": float("nan")}, index=targets
     )
@@ -213,30 +249,40 @@ def make(
         from .gbm import LightGBM
 
         # TimesFM first, in a process of its own, before this one loads PyTorch and LightGBM.
+        def timesfm_step(past, these):
+            return (timesfm or timesfm25_apart)(past, these, known)
+
         try:
-            timesfm_band = (timesfm or timesfm25_apart)(history, targets, known)
+            timesfm_band = two_steps(timesfm_step, history, gap, targets)
         except Exception as problem:  # an extra: the rest still stand without it
             print(f"TimesFM 2.5 gave no forecast ({type(problem).__name__}: {problem})")
             timesfm_band = None
         chronos = Chronos2(model or load_model(), CONTEXT_DAYS, {"wind": known})
         gbm = LightGBM(known, make_model=make_gbm)
         for name, forecaster in [("chronos2_wind", chronos), ("lightgbm_wind", gbm)]:
-            forecaster(history, targets)
-            band = forecaster.ranges().reindex(targets) if forecaster.forecasts else None
+
+            def step(past, these, forecaster=forecaster):
+                forecaster(past, these)
+                return forecaster.ranges().reindex(these) if forecaster.forecasts else None
+
+            band = two_steps(step, history, gap, targets)
             if band is None:  # the model declined (a gap in its inputs): say so, don't guess
                 band = empty
-            parts.append(band.assign(method=name))
+            parts.append(band.reindex(targets).assign(method=name))
         band = empty if timesfm_band is None else timesfm_band.reindex(targets)
         parts.insert(1, band.assign(method="timesfm25_wind"))
     else:  # no wind forecast by now: the wind models give none, the rest still count
         parts += [empty.assign(method=name) for name in WIND_METHODS]
     for name in ["yesterday", "week_average"]:
-        median = BASELINES[name](history, targets)
-        parts.append(
-            pd.DataFrame(
-                {"median": median, "low": float("nan"), "high": float("nan")}, index=targets
-            ).assign(method=name)
-        )
+
+        def baseline(past, these, name=name):
+            median = BASELINES[name](past, these)
+            return pd.DataFrame(
+                {"low": float("nan"), "median": median, "high": float("nan")}, index=these
+            )
+
+        band = two_steps(baseline, history, gap, targets)
+        parts.append((empty if band is None else band).assign(method=name))
     table = pd.concat(parts).rename_axis("timestamp_utc").reset_index()[COLUMNS]
 
     meta = {
@@ -290,6 +336,18 @@ def wind_input(meta: dict) -> str:
     return "SEMO (stale)" if age > STALE_SEMO else "SEMO"
 
 
+def price_input(meta: dict) -> str:
+    """Which of PRICE_INPUTS a forecast was made with, from its .json: "D-1" if it had the
+    prices of the day before delivery, "D-2" if it had to forecast them first."""
+    yesterday = date.fromisoformat(meta["day"]) - timedelta(days=1)
+    return "D-1" if meta.get("newest_price_day", str(yesterday)) == str(yesterday) else "D-2"
+
+
+def describe(meta: dict) -> str:
+    """A forecast's inputs in words, for the log."""
+    return f"{wind_input(meta)} wind, prices to {price_input(meta)}"
+
+
 def saved_meta(day: date, out: Path) -> dict | None:
     """The .json of the forecast already saved for `day` in `out`, if there is one."""
     info = out / f"{day}.json"
@@ -298,17 +356,23 @@ def saved_meta(day: date, out: Path) -> dict | None:
 
 def can_improve(saved: dict, now) -> bool:
     """Could a forecast made `now` still replace `saved`? Only before the cut-off, and
-    only if `saved` lacks a recent SEMO wind forecast."""
-    return now < pd.Timestamp(saved["cutoff_utc"]) and wind_input(saved) != WIND_INPUTS[-1]
+    only if `saved` lacks a recent SEMO wind forecast or D-1's prices."""
+    best = wind_input(saved) == WIND_INPUTS[-1] and price_input(saved) == PRICE_INPUTS[-1]
+    return now < pd.Timestamp(saved["cutoff_utc"]) and not best
+
+
+def inputs(meta: dict) -> tuple[int, int]:
+    """How good a forecast's wind and price inputs are (higher is better)."""
+    return WIND_INPUTS.index(wind_input(meta)), PRICE_INPUTS.index(price_input(meta))
 
 
 def better(meta: dict, saved: dict, now=None) -> bool:
-    """Is `meta`'s wind input better than `saved`'s, and is it still before the cut-off at
-    `now` (by default, when `meta` was made)?"""
+    """Are `meta`'s inputs better than `saved`'s (one better, neither worse), and is it
+    still before the cut-off at `now` (by default, when `meta` was made)?"""
     now = pd.Timestamp(meta["made_at_utc"]) if now is None else now
-    return can_improve(saved, now) and WIND_INPUTS.index(wind_input(meta)) > WIND_INPUTS.index(
-        wind_input(saved)
-    )
+    new, old = inputs(meta), inputs(saved)
+    no_worse = all(n >= o for n, o in zip(new, old, strict=True))
+    return can_improve(saved, now) and no_worse and new != old
 
 
 def save(table: pd.DataFrame, meta: dict, out: Path, now=None) -> tuple[Path, Path]:
@@ -331,12 +395,18 @@ def save(table: pd.DataFrame, meta: dict, out: Path, now=None) -> tuple[Path, Pa
         if saved is None or not better(meta, saved, now):
             raise FileExistsError(
                 f"{meta['day']} already has a forecast in {out}; it is replaced only before "
-                "the cut-off, by one with a better wind input"
+                "the cut-off, by one with better inputs"
             )
         meta = {
             **meta,
             "replaced": saved.get("replaced", [])
-            + [{"made_at_utc": saved["made_at_utc"], "wind_input": wind_input(saved)}],
+            + [
+                {
+                    "made_at_utc": saved["made_at_utc"],
+                    "wind_input": wind_input(saved),
+                    "price_input": price_input(saved),
+                }
+            ],
         }
     table.to_csv(csv, index=False, float_format="%.2f", date_format="%Y-%m-%dT%H:%MZ")
     info.write_text(json.dumps(meta, indent=2, allow_nan=False) + "\n")
@@ -376,8 +446,8 @@ def main() -> None:
         sys.exit(f"Not ready to forecast {day}: {reason}")
     if saved is not None and not better(meta, saved):
         print(
-            f"{day}: the saved forecast ({wind_input(saved)} wind) stands; this one has no "
-            f"better wind input ({wind_input(meta)})"
+            f"{day}: the saved forecast ({describe(saved)}) stands; this one's inputs are "
+            f"no better ({describe(meta)})"
         )
         return
     try:
@@ -389,7 +459,7 @@ def main() -> None:
     if saved is not None:
         print(
             f"{day}: replaced the forecast made {saved['made_at_utc']} "
-            f"({wind_input(saved)} wind) with one using {wind_input(meta)} wind"
+            f"({describe(saved)}) with one using {describe(meta)}"
         )
     late = "" if meta["in_time"] else f" (LATE: after the {meta['cutoff_utc']} cut-off)"
     medians = table.groupby("method")["median"].mean().reindex(METHODS)
@@ -399,6 +469,8 @@ def main() -> None:
     elif meta["wind_source"] != "SEMO":
         why = "out of date" if meta.get("semo_stale_published_utc") else "missing"
         print(f"SEMO's wind forecast was {why}: used the backup, {meta['wind_source']}.")
+    if price_input(meta) == "D-2":
+        print(f"No prices for {day - timedelta(days=1)} yet: each method forecast it first.")
     print(
         "Average forecast, €/MWh: "
         + ", ".join(f"{m} {v:.2f}" if v == v else f"{m} none" for m, v in medians.items())
