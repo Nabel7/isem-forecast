@@ -3,6 +3,7 @@
 ## 0.1.0 (Unreleased)
 
 ### Added
+- Price ranges: `ranges.py` scores each model's 80% range (coverage, width, pinball loss) and tests two repairs using only days before D-1: a widening factor and quantile regression averaging (QRA) of Chronos-2, TimesFM 2.5 and LEAR. `notebooks/08_price_ranges.ipynb`, with `scripts/save_timesfm_wind_test.py` saving the wind test's forecasts to `notebooks/saved/`. The `ranges` extra installs statsmodels.
 - Live forecast: a SEMO wind forecast published more than 24 hours before the cut-off gives way to ENTSO-E's when ENTSO-E's covers the day (`STALE_SEMO`). Such a forecast can be replaced by ENTSO-E or recent SEMO wind before the cut-off, and `semo_stale_published_utc` in the .json names the SEMO version it was preferred to.
 - Walk-forward evaluation of day-ahead price forecasts: each delivery day is forecast using only the prices from before it, and every method is scored on the same half-hours (MAE and RMSE, overall and by month).
 - Three baselines: `yesterday`, `last_week` and `week_average`.
