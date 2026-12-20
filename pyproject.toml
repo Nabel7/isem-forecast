@@ -29,6 +29,8 @@ neural = ["neuralforecast>=3,<4"]
 # TimesFM 2.5 and 3.0 (Google), and JAX for TimesFM 2.5's covariates (XReg). Moirai is
 # installed separately, by scripts/install_moirai.sh: its package pins old versions.
 pretrained = ["timesfm[torch]>=3.0.2,<4", "jax>=0.4", "scikit-learn>=1.3"]
+# Price ranges: quantile regression averaging (notebook 08). Small.
+ranges = ["statsmodels>=0.14"]
 notebooks = ["jupyter>=1.0", "matplotlib>=3.7"]
 
 [tool.setuptools.packages.find]
