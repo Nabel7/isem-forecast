@@ -101,3 +101,13 @@ def test_qra_median_follows_a_clean_linear_relation():
     out = ranges.rolling_qra(frame, ["a", "b"], 10)
     expected = 10 + 2 * frame.loc[out.index, "a"]
     assert (out["median"] - expected).abs().max() < 0.5
+
+
+def test_rolling_qra_ignores_the_day_before_and_the_day_itself():
+    frame = make_frame()
+    base = ranges.rolling_qra(frame, ["a", "b"], 4)
+    wrecked = frame.copy()
+    wrecked.loc[wrecked["delivery_day"].isin([7, 8]), "actual"] += 1000  # D-1 and D for day 8
+    changed = ranges.rolling_qra(wrecked, ["a", "b"], 4)
+    day8 = frame["delivery_day"].reindex(base.index) == 8
+    pd.testing.assert_frame_equal(base[day8], changed[day8])
