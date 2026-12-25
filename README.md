@@ -78,7 +78,7 @@ pip install -e ".[foundation,gbm]"
 python -m isem_forecast.live --out forecasts/     # tomorrow's prices, from the archive as it stands now
 ```
 
-Everything above looks back. `live.py` makes the forecast for real: run each morning before the 09:00 UTC cut-off, it writes `<day>.csv` (every half-hour: Chronos-2 + wind, TimesFM 2.5 + wind and LightGBM + wind with their 80% ranges, and `yesterday` and `week_average` as the bar to beat) and `<day>.json` (when it was made, whether that was before the cut-off, and exactly which prices and wind forecast went in). It takes about 15 seconds. Needs `pip install -e ".[foundation,gbm,pretrained]"`.
+Everything above looks back. `live.py` makes the forecast for real: run each morning before the 09:00 UTC cut-off, it writes `<day>.csv` (every half-hour: Chronos-2 + wind, TimesFM 2.5 + wind and LightGBM + wind with their 80% ranges, and `yesterday` and `week_average` as the bar to beat) and `<day>.json` (when it was made, whether that was before the cut-off, and exactly which prices and wind forecast went in). Each model's 80% range is widened by one factor, fitted on its last 28 saved days up to D-2 and recorded in the `.json` (`range_widening`). It takes about 15 seconds. Needs `pip install -e ".[foundation,gbm,pretrained]"`.
 
 TimesFM 2.5 (Apache-2.0) joined on 5 Dec 2026, after notebook 07's wind test put it level with Chronos-2 (€38.1/MWh against €36.3, p = 0.16); TimesFM 3.0 scored a little better there, but its weights are for non-commercial use only and it may have seen the test days in training. TimesFM runs in a Python process of its own, because on a Mac it can't share one with LightGBM, and if it fails the other methods are still saved without it (listed in the `.json` as without a forecast).
 

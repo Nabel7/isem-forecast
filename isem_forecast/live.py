@@ -46,6 +46,14 @@ It writes two files to --out, named after the day:
     2026-11-22.json   when it was made and saved, the cut-off, whether it was saved in time, which
                       wind forecast and prices went in, and the versions of the models
 
+The ranges are widened. Live, the models' own 80% ranges held the price only 58% of the
+time (Chronos-2, 25 Nov to 23 Dec 2026), so each is stretched around its median by one
+factor: the one that would have made it hold 80% over the last WIDEN_DAYS saved days up to
+D-2 (`widen_ranges`, from ranges.py and notebook 08). The medians don't change. LightGBM's is
+widened too, though notebook 08 found it very wide once repaired: a wide range that is
+honest beats one labelled 80% that holds half the time. The
+factors are in the .json (`range_widening`), so the model's own range can be worked back.
+
 The models: Chronos-2 and TimesFM 2.5 (pre-trained, both given the wind forecast) and
 LightGBM (fitted on Irish data), with `yesterday` and `week_average` as the bar to beat.
 TimesFM 2.5 was added on 5 Dec 2026, after the wind test (notebook 07): €38.1/MWh there,
@@ -66,6 +74,7 @@ backup, and 27 Nov got no forecast.)
 
 import argparse
 import json
+import math
 import multiprocessing
 import subprocess
 import sys
@@ -84,6 +93,7 @@ from .data import (
     load_prices,
     wind_forecast_before_auction,
 )
+from .ranges import widen, widening_factor
 
 LOCAL_TIME = "Europe/Dublin"
 CONTEXT_DAYS = 28  # as in the tests (site.py)
@@ -102,6 +112,10 @@ WIND_INPUTS = ["none", "SEMO (stale)", "ENTSO-E", "SEMO"]
 STALE_SEMO = pd.Timedelta(hours=24)
 # The newest prices a forecast had, worse first: to D-2 means D-1 was forecast first.
 PRICE_INPUTS = ["D-2", "D-1"]
+
+
+WIDEN_DAYS = 28  # the window tested in notebook 08
+WIDEN_MIN_DAYS = 7  # with fewer saved days than this, a method's range is left as it is
 
 
 class NotReady(RuntimeError):
@@ -301,6 +315,57 @@ def make(
     return table, meta
 
 
+def past_ranges(day: date, out: Path, data_dir: Path = DATA_DIR) -> pd.DataFrame:
+    """Every range saved in `out` for the days up to D-2, as the model gave it (any widening
+    undone), with the actual price. Only forecasts saved in time, and only days SEMO has
+    every price for."""
+    prices = load_prices(data_dir)
+    parts = []
+    for info in sorted(out.glob("*.json")):
+        meta = json.loads(info.read_text())
+        past = date.fromisoformat(meta["day"])
+        if past > day - timedelta(days=2) or not meta["in_time"]:
+            continue
+        table = pd.read_csv(info.with_suffix(".csv"), parse_dates=["timestamp_utc"])
+        table["actual"] = table["timestamp_utc"].map(prices)
+        if table["actual"].isna().any():
+            continue
+        used = {m: w["factor"] for m, w in meta.get("range_widening", {}).items()}
+        factor = table["method"].map(used).astype(float).fillna(1.0)
+        for side in ["low", "high"]:
+            table[side] = table["median"] + (table[side] - table["median"]) / factor
+        parts.append(table.assign(day=past))
+    if not parts:
+        return pd.DataFrame(columns=[*COLUMNS, "actual", "day"])
+    return pd.concat(parts, ignore_index=True).dropna(subset=["low", "median", "high"])
+
+
+def widen_ranges(
+    table: pd.DataFrame, day: date, out: Path, data_dir: Path = DATA_DIR
+) -> tuple[pd.DataFrame, dict]:
+    """`table` with each model's range widened by a factor fitted on its last WIDEN_DAYS
+    saved days up to D-2, and the factors used. Never narrows a range, and leaves alone a
+    method with fewer than WIDEN_MIN_DAYS days behind it. The medians are untouched."""
+    record = past_ranges(day, out, data_dir)
+    table, used = table.copy(), {}
+    for method in WIND_METHODS:
+        past = record[record["method"] == method]
+        days = sorted(past["day"].unique())[-WIDEN_DAYS:]
+        rows = table["method"] == method
+        if len(days) < WIDEN_MIN_DAYS or table.loc[rows, "median"].isna().any():
+            continue
+        past = past[past["day"].isin(days)]
+        factor = widening_factor(past["actual"], past["median"], past["low"], past["high"])
+        if not math.isfinite(factor):  # ranges of no width: no factor can stretch them
+            continue
+        factor = round(max(factor, 1.0), 4)
+        today = table[rows]
+        wider = widen(today["median"], today["low"], today["high"], factor)
+        table.loc[rows, ["low", "high"]] = wider[["low", "high"]]
+        used[method] = {"factor": factor, "days": len(days), "to": str(days[-1])}
+    return table, used
+
+
 def versions() -> dict:
     """The model packages' versions and this code's commit, so any forecast can be redone."""
     found = {"model": "amazon/chronos-2", "timesfm_model": "google/timesfm-2.5-200m-pytorch"}
@@ -451,6 +516,10 @@ def main() -> None:
         )
         return
     try:
+        table, meta["range_widening"] = widen_ranges(table, day, out, args.data_dir.expanduser())
+    except Exception as problem:  # an extra: a forecast with its own ranges beats none
+        print(f"The ranges weren't widened ({type(problem).__name__}: {problem})")
+    try:
         csv, info = save(table, meta, out)
     except FileExistsError:  # the cut-off passed while it ran: the saved forecast stands
         print(f"{day}: the cut-off passed while this ran; the saved forecast stands")
@@ -471,6 +540,11 @@ def main() -> None:
         print(f"SEMO's wind forecast was {why}: used the backup, {meta['wind_source']}.")
     if price_input(meta) == "D-2":
         print(f"No prices for {day - timedelta(days=1)} yet: each method forecast it first.")
+    widened = meta.get("range_widening", {})
+    print(
+        "Ranges widened by: "
+        + (", ".join(f"{m} x{w['factor']:.2f}" for m, w in widened.items()) or "nothing")
+    )
     print(
         "Average forecast, €/MWh: "
         + ", ".join(f"{m} {v:.2f}" if v == v else f"{m} none" for m, v in medians.items())

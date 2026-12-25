@@ -564,3 +564,93 @@ def test_better_wind_does_not_replace_a_forecast_that_had_yesterdays_prices(tmp_
 
 def test_forecasts_saved_before_this_had_yesterdays_prices():
     assert live.price_input({"day": "2026-11-22"}) == "D-1"
+
+
+# --- widening the ranges ---
+
+
+def saved_record(out, n_days, half_width=1.0, miss=10.0, last=DAY - timedelta(days=2), **extra):
+    """`n_days` saved forecasts up to `last`, whose medians are all `miss` below the price."""
+    out.mkdir(parents=True, exist_ok=True)
+    for i in range(n_days):
+        day = last - timedelta(days=i)
+        times = live.half_hours_of(day)
+        median = np.array([price(t) for t in times]) - miss
+        pd.DataFrame(
+            {
+                "timestamp_utc": times,
+                "method": "chronos2_wind",
+                "low": median - half_width,
+                "median": median,
+                "high": median + half_width,
+            }
+        ).to_csv(out / f"{day}.csv", index=False, date_format="%Y-%m-%dT%H:%MZ")
+        (out / f"{day}.json").write_text(json.dumps({"day": str(day), "in_time": True, **extra}))
+
+
+def raw_forecast():
+    return pd.DataFrame(
+        {
+            "timestamp_utc": live.half_hours_of(DAY),
+            "method": "chronos2_wind",
+            "low": 98.0,
+            "median": 100.0,
+            "high": 103.0,
+        }
+    )
+
+
+def test_ranges_are_widened_by_the_factor_that_would_have_held_the_past(tmp_path):
+    data, out = archive(tmp_path), tmp_path / "forecasts"
+    saved_record(out, 10)  # 10 off, with a range of 1 either side: needs a factor of 10
+    table, used = live.widen_ranges(raw_forecast(), DAY, out, data)
+    assert used == {"chronos2_wind": {"factor": 10.0, "days": 10, "to": "2026-11-20"}}
+    assert (table[["low", "median", "high"]].to_numpy() == [80.0, 100.0, 130.0]).all()
+
+
+def test_past_widening_is_undone_before_fitting(tmp_path):
+    data, out = archive(tmp_path), tmp_path / "forecasts"
+    # saved 4 wide after a factor of 4, so the model's own range was 1: still a factor of 10
+    saved_record(out, 10, half_width=4.0, range_widening={"chronos2_wind": {"factor": 4.0}})
+    _, used = live.widen_ranges(raw_forecast(), DAY, out, data)
+    assert used["chronos2_wind"]["factor"] == 10.0
+
+
+def test_the_factor_uses_nothing_after_d_minus_2_and_no_late_forecast(tmp_path):
+    data, out = archive(tmp_path, semo_to=DAY), tmp_path / "forecasts"
+    saved_record(out, 10)
+    before = live.widen_ranges(raw_forecast(), DAY, out, data)[1]
+    saved_record(out, 2, miss=500.0, last=DAY)  # D and D-1, though SEMO's prices are there
+    saved_record(out, 1, miss=500.0, last=DAY - timedelta(days=15), in_time=False)
+    assert live.widen_ranges(raw_forecast(), DAY, out, data)[1] == before
+
+
+def test_only_the_last_28_days_are_used(tmp_path):
+    data, out = archive(tmp_path), tmp_path / "forecasts"
+    saved_record(out, 36, miss=500.0)
+    saved_record(out, live.WIDEN_DAYS)  # overwrites the newest 28
+    used = live.widen_ranges(raw_forecast(), DAY, out, data)[1]["chronos2_wind"]
+    assert used["factor"] == 10.0 and used["days"] == 28
+
+
+def test_a_short_record_or_a_wide_enough_range_is_left_alone(tmp_path):
+    data = archive(tmp_path)
+    saved_record(tmp_path / "short", live.WIDEN_MIN_DAYS - 1)
+    table, used = live.widen_ranges(raw_forecast(), DAY, tmp_path / "short", data)
+    assert used == {} and table.equals(raw_forecast())
+    saved_record(tmp_path / "wide", 10, half_width=50.0)
+    table, used = live.widen_ranges(raw_forecast(), DAY, tmp_path / "wide", data)
+    assert used["chronos2_wind"]["factor"] == 1.0  # never narrower
+    assert table["low"].eq(98.0).all() and table["high"].eq(103.0).all()
+
+
+@pytest.mark.parametrize("flat", [2, 10])  # a factor of infinity, then NaN
+def test_ranges_of_no_width_are_left_alone_and_still_save(tmp_path, flat):
+    data, out = archive(tmp_path), tmp_path / "forecasts"
+    saved_record(out, 10)
+    saved_record(out, flat, half_width=0.0)
+    table, used = live.widen_ranges(raw_forecast(), DAY, out, data)
+    assert table["low"].notna().all()
+    assert all(np.isfinite(w["factor"]) for w in used.values())
+    if flat == 10:
+        assert used == {} and table.equals(raw_forecast())
