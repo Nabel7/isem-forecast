@@ -642,3 +642,15 @@ def test_a_short_record_or_a_wide_enough_range_is_left_alone(tmp_path):
     table, used = live.widen_ranges(raw_forecast(), DAY, tmp_path / "wide", data)
     assert used["chronos2_wind"]["factor"] == 1.0  # never narrower
     assert table["low"].eq(98.0).all() and table["high"].eq(103.0).all()
+
+
+@pytest.mark.parametrize("flat", [2, 10])  # a factor of infinity, then NaN
+def test_ranges_of_no_width_are_left_alone_and_still_save(tmp_path, flat):
+    data, out = archive(tmp_path), tmp_path / "forecasts"
+    saved_record(out, 10)
+    saved_record(out, flat, half_width=0.0)
+    table, used = live.widen_ranges(raw_forecast(), DAY, out, data)
+    assert table["low"].notna().all()
+    assert all(np.isfinite(w["factor"]) for w in used.values())
+    if flat == 10:
+        assert used == {} and table.equals(raw_forecast())

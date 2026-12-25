@@ -49,7 +49,9 @@ It writes two files to --out, named after the day:
 The ranges are widened. Live, the models' own 80% ranges held the price only 58% of the
 time (Chronos-2, 25 Nov to 23 Dec 2026), so each is stretched around its median by one
 factor: the one that would have made it hold 80% over the last WIDEN_DAYS saved days up to
-D-2 (`widen_ranges`, from ranges.py and notebook 08). The medians don't change. The
+D-2 (`widen_ranges`, from ranges.py and notebook 08). The medians don't change. LightGBM's is
+widened too, though notebook 08 found it very wide once repaired: a wide range that is
+honest beats one labelled 80% that holds half the time. The
 factors are in the .json (`range_widening`), so the model's own range can be worked back.
 
 The models: Chronos-2 and TimesFM 2.5 (pre-trained, both given the wind forecast) and
@@ -72,6 +74,7 @@ backup, and 27 Nov got no forecast.)
 
 import argparse
 import json
+import math
 import multiprocessing
 import subprocess
 import sys
@@ -353,7 +356,7 @@ def widen_ranges(
             continue
         past = past[past["day"].isin(days)]
         factor = widening_factor(past["actual"], past["median"], past["low"], past["high"])
-        if factor == float("inf"):  # ranges of no width: no factor can stretch them
+        if not math.isfinite(factor):  # ranges of no width: no factor can stretch them
             continue
         factor = round(max(factor, 1.0), 4)
         today = table[rows]
